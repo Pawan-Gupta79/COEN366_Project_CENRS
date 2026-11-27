@@ -6,7 +6,7 @@ Swap later by changing one line in server.py.
 import threading
 
 from common import config
-from server.storage_iface import Storage
+from server.storage_interface import Storage
 
 
 class MemoryStorage(Storage):
@@ -45,17 +45,17 @@ class MemoryStorage(Storage):
             self._subs.pop(name, None)
 
     # ---------- subscriptions ----------
-    def add_subscription(self, name, location, category):
+    def add_subscription(self, rq, location, category):
         with self._lock:
-            subs = self._subs.setdefault(name, set())
+            subs = self._subs.setdefault(rq, set())
             if (location, category) in subs:
                 return False
             subs.add((location, category))
             return True
 
-    def remove_subscription(self, name, location, category):
+    def remove_subscription(self, rq, location, category):
         with self._lock:
-            subs = self._subs.get(name, set())
+            subs = self._subs.get(rq, set())
             if (location, category) in subs:
                 subs.remove((location, category))
                 return True
