@@ -9,7 +9,7 @@ ALERT_DESCRIPTION = { EVACUATE_BUILDING, STAY_AT_HOME, LOCKDOWN, SHELTER_IN_PLAC
                      REMAIN_OUTSIDE_BUILDING, REMAIN_INSIDE_BUILDING, FOLLOW_INSTRUCTIONS, 
                      MONITOR_UPDATES, REPORT_SUSPICIOUS_ACTIVITY, REPORT_EMERGENCY} 
 
-ALERT_CATEGORY = { FIRE, SECURITY, WEATHER, POWER, BUILDING, EARTHQUAKE, GENERAL} 
+CATEGORY = { FIRE, SECURITY, WEATHER, POWER, BUILDING, EARTHQUAKE, GENERAL} 
                 # power outages, building closures,
                 #and other urgent campus situations.
 
@@ -37,8 +37,8 @@ UDP_MESSAGES = {"REGISTRED", "REGISTER", "REGISTRATION_DENIED", "DE-REGISTER", #
                   "STATUS_REPORT", "STATUS_RECORDED", "STATUS_REJECTED",  # 2.8 User Safety/Response Status (UDP)
 
                   "ATTACH_REQ", "ATTACH_INFO" , "ATTACH_DENIED", # 2.9 A Peer-to-Peer Incident Attachments (UDP Coordination + TCP Data Transfer)
-
-                 "GET_ATTACHMENT", "ATTACH_DATA", "ATTACH_OK", "ATTACH_ERROR", # 2.9 B Direct Publisher-to-Subscriber Transfer (TCP) 
+               }
+  TCP_MESSAGES ={"GET_ATTACHMENT", "ATTACH_DATA", "ATTACH_OK", "ATTACH_ERROR", # 2.9 B Direct Publisher-to-Subscriber Transfer (TCP) 
                  # After receiving ATTACH_INFO, the subscriber opens a TCP connection directly to the event
                  # publisher at the returned IP address and TCP port. The subscriber then requests the file directly
                  # from that peer:
@@ -55,9 +55,9 @@ MESSAGE_STATUS = { "ACK", "UNCONFRIMED"} # MORE TO COME PROBABLY     , "ALERT_AC
 # implemented as bonus features.
 
 
-str : Incident_ID, Name, Location, Title, Description, Category, Severity, Timestamp, Status
+str : Incident_ID, Name, Location, Title, Category, Severity, Status
 
-def create_incident(incident_id, name, location, title, description, category, severity, timestamp, status):
+def create_incident(incident_id, name, location, title, description, category, severity, status):
     incident = {
         "Incident_ID": incident_id,
         "Name": name,
@@ -66,7 +66,6 @@ def create_incident(incident_id, name, location, title, description, category, s
         "Description": description,
         "Category": category,
         "Severity": severity,
-        "Timestamp": timestamp,
         "Status": status
     }
     return incident
@@ -98,12 +97,6 @@ def filter_incidents_by_severity(incidents, severity):
 
 def filter_incidents_by_status(incidents, status):
     return [incident for incident in incidents if incident["Status"] == status]
-
-def filter_incidents_by_time_range(incidents, start_time, end_time):
-    return [incident for incident in incidents if start_time <= incident["Timestamp"] <= end_time]
-
-def sort_incidents_by_time(incidents, ascending=True):
-    return sorted(incidents, key=lambda x: x["Timestamp"], reverse=not ascending)
 
 def sort_incidents_by_severity(incidents, ascending=True):
     severity_order = { "PUBLISH_ALERT": 1, "ALERT": 2, "WARNING": 3, "ADVISORY": 4, "CRITICAL": 5 }
