@@ -90,7 +90,7 @@ def download(address, rq, name, incident, filename, folder, log):
             try:
                 send_line(sock, address, log, "ATTACH_ERROR", *identity, reason)
             except OSError as error:
-                self.log.info("Could not send attachment error: %s", error)
+                log.info("Could not send attachment error: %s", error)
             raise
         finally:
             if temp_path is not None:
