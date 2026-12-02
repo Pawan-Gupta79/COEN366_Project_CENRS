@@ -1,3 +1,8 @@
+"""db.py - SQLite persistence layer (Member B - Matthew).
+Implements the Storage interface (server/storage_interface.py) on top of one SQLite
+file.
+Every public method is its own transaction and COMMITS before it returns.
+"""
 import os
 import sqlite3
 import threading
@@ -6,7 +11,8 @@ import time
 from common import config
 from server.storage_interface import Storage
 
-DB_PATH = os.path.join("data", "cenrs.db")
+# Anchored to this file (not current directory), so same database used whether server started from repo root, server/, or a test.
+DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "cenrs.db")
 
 # incident dict keys, in the order the Storage interface lists them
 INCIDENT_COLS = ("incident_id, publisher, category, location, severity, title, "
@@ -21,6 +27,11 @@ CREATE TABLE IF NOT EXISTS users (
     tcp_port INTEGER NOT NULL
 );
 
+-- server identifies sender of SUBSCRIBE / PUBLISH_ALERT / etc. by (IP, UDP port) it registered with, 
+-- lookup must be fast.
+CREATE INDEX IF NOT EXISTS idx_users_addr ON users(ip, udp_port);
+
+-- A user may hold several subscriptions. ON DELETE CASCADE removes them automatically when user de-registers.
 CREATE TABLE IF NOT EXISTS subscriptions (
     name     TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
     location TEXT NOT NULL,
@@ -59,6 +70,7 @@ CREATE TABLE IF NOT EXISTS status_reports (
     PRIMARY KEY (incident_id, name)
 );
 
+-- Named counters stored in the database so they dont restart from the beginning after a crash.
 CREATE TABLE IF NOT EXISTS counters (
     name  TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -89,7 +101,7 @@ class SQLiteStorage(Storage):
     def _connect(self):
         conn = sqlite3.connect(self._path, timeout=10, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA foreign_keys = ON") # Without this line, ON DELETE CASCADE silently does nothing
         return conn
 
     def _run(self, sql, params=(), fetch=None):
@@ -107,14 +119,26 @@ class SQLiteStorage(Storage):
                 conn.commit()
                 return result
             finally:
-                conn.close()
+                conn.close()# an uncommitted transaction is rolled back here
 
+#recovery
     def recovery_summary(self):
-        # handy for the startup log and the crash-recovery demo
+        # useful for the startup log and the crash-recovery demo
         users = len(self.list_users())
         active = len(self.list_active_incidents())
         last = self._run("SELECT value FROM counters WHERE name='incident'", fetch="one")[0]
-        return f"recovered {users} users, {active} active incidents, last Incident number {last}"
+        pending = self._run("SELECT COUNT(*) FROM delivery WHERE status=?",
+                            (config.DELIVERY_PENDING,), "one")[0]
+        return (f"recovered {users} users, {active} active incidents, "
+                f"last Incident number {last}, {pending} pending deliveries")
+                
+        def recover_stale_deliveries(self):
+        """Call ONCE at server startup (not from __init__, so tests can reopen the
+        file without changing data). 
+        Clients resume by re-registering (same details -> accepted again) and calling
+        GET_ACTIVE_ALERTS to re-sync. Returns the number of rows changed."""
+        return self._run("UPDATE delivery SET status=? WHERE status=?",
+                         (config.DELIVERY_UNCONFIRMED, config.DELIVERY_PENDING))
 
     # users
     def add_user(self, name, role, ip, udp_port, tcp_port):
@@ -123,10 +147,16 @@ class SQLiteStorage(Storage):
                       (name, role, ip, int(udp_port), int(tcp_port)))
             return True
         except sqlite3.IntegrityError:
-            return False
+            return False # the name (primary key) already exists
 
     def get_user(self, name):
         row = self._run("SELECT * FROM users WHERE name=?", (name,), "one")
+        return dict(row) if row else None
+        
+    def get_user_by_addr(self, ip, udp_port):
+        # Uses idx_users_addr, so it does not scan every user on every datagram.
+        row = self._run("SELECT * FROM users WHERE ip=? AND udp_port=?",
+                        (ip, int(udp_port)), "one")
         return dict(row) if row else None
 
     def list_users(self):
@@ -135,6 +165,8 @@ class SQLiteStorage(Storage):
     def remove_user(self, name):
         # subscriptions go too (ON DELETE CASCADE)
         self._run("DELETE FROM users WHERE name=?", (name,))
+        
+        
 
     # subscriptions
     def add_subscription(self, name, location, category):
@@ -159,6 +191,8 @@ class SQLiteStorage(Storage):
                          "WHERE location IN (?, 'ALL') AND category IN (?, 'ALL')",
                          (location, category), "all")
         return [r["name"] for r in rows]
+        
+        
 
     # incidents
     def _next_counter(self, conn, name):
@@ -200,7 +234,7 @@ class SQLiteStorage(Storage):
                 version = conn.execute("SELECT version FROM incidents WHERE incident_id=?",
                                        (incident_id,)).fetchone()[0]
                 conn.commit()
-                return version
+                return version # the NEW version, sent in ALERT_UPDATED / ALERT_UPDATE
             finally:
                 conn.close()
 
@@ -224,6 +258,8 @@ class SQLiteStorage(Storage):
         rows = self._run(f"SELECT {INCIDENT_COLS} FROM incidents WHERE status=? "
                          "ORDER BY created_at, incident_id", (config.INCIDENT_ACTIVE,), "all")
         return [dict(r) for r in rows]
+        
+        
 
     # delivery / acknowledgement
     def set_delivery_status(self, incident_id, version, name, status):
@@ -234,6 +270,12 @@ class SQLiteStorage(Storage):
         row = self._run("SELECT status FROM delivery WHERE incident_id=? AND version=? AND name=?",
                         (incident_id, int(version), name), "one")
         return row["status"] if row else None
+        
+    def list_recipients(self, incident_id):
+        rows = self._run("SELECT DISTINCT name FROM delivery WHERE incident_id=? ORDER BY name",
+                         (incident_id,), "all")
+        return [r["name"] for r in rows]
+        
 
     # user status reports (only the latest per incident and user is kept)
     def record_status_report(self, incident_id, name, status):
@@ -246,7 +288,7 @@ class SQLiteStorage(Storage):
         return row["status"] if row else None
 
     # counters
-    def next_rq(self):
+    def next_rq(self):# Persisted so the server's RQ# values don't repeat after a restart. 
         with self._lock:
             conn = self._connect()
             try:
