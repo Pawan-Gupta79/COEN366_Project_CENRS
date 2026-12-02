@@ -5,6 +5,7 @@ import threading
 
 from common import config 
 from server import storage_interface
+from server import status_report
 from server.db import SQLiteStorage
 from common import logger as logmod
 from common.protocol import build, parse, encode_list
@@ -18,6 +19,7 @@ LOSS_RATE = 0.0           # 0.0-1.0, simulated outgoing packet loss (demo flag)
 log = logmod.setup("server", "server.log")
 storage = SQLiteStorage()  #replaced MemoryStorage()
 log.info(storage.recovery_summary())
+log.info(f"marked {storage.recover_stale_deliveries()} stale PENDING deliveries UNCONFIRMED")
 sock = None               # created in main(); shared by all handler threads
 
 
@@ -31,7 +33,7 @@ def send_udp(payload: bytes, addr) -> None:
         return
     sock.sendto(payload, addr)   # sendto is safe to call from several threads
     logmod.tx(log, addr, payload)
-# ---------------- helpers used by the handlers ----------------
+# helpers used by the handlers 
 def get_rq(fields):
     """RQ# is always the first field; fall back to "0" if the message is empty."""
     return fields[0] if fields else "0"
@@ -68,7 +70,7 @@ def find_user_by_addr(addr):
     return None
 
 
-# ---------------- message handlers: one function per message type ----------------
+#  message handlers: one function per message type 
 # Each handler receives (msg_type, fields, addr); fields[0] is always the RQ#.
 
 # REGISTER RQ# Name Role IP_Address UDP_Port# TCP_Port#
@@ -181,30 +183,14 @@ def handle_update_alert(msg_type, update_alerte_fields, addr):
 def handle_close_alert(msg_type, close_alert_fields, addr):
     return
 
-def handle_status_report(msg_type, status_report_fields, addr):
-    rq = get_rq(status_report_fields)
-    deny = lambda reason: reply("STATUS_REJECTED", rq, addr, reason)
-    if len(status_report_fields) != 3:
-        return deny(config.Malformed_Message)
-    _, incident_id, status = status_report_fields
-    user = find_user_by_addr(addr)
-    if user is None:
-        return deny(config.Not_Registered)
-    inc = storage.get_incident(incident_id)
-    if inc is None:
-        return deny(config.Unknown_Incident)
-    if inc["status"] != config.INCIDENT_ACTIVE:
-        return deny(config.Incident_Closed)
-    if status not in config.STATUS_VALUES:
-        return deny(config.Malformed_Message)
-    storage.record_status_report(incident_id, user["name"], status)
-    reply("STATUS_RECORDED", rq, addr)
+def handle_status_report(msg_type, fields, addr):
+    send_udp(status_report.process(storage, fields), addr)
 
 def handle_attach_req(msg_type, attach_req_fields, addr):
     return
 
 
-# ---------------- message handlers: one function per message type ----------------
+# message handlers: one function per message type
 # Each handler receives (msg_type, fields, addr). Person A (Pawan) fills these.
 HANDLERS = {
 
@@ -285,7 +271,7 @@ def main():
         sys.exit(1)
     log.info(f"Socket bind complete, waiting for messages on port {PORT}")
     
-    tcp_server = TCPServer(storage, HOST, TCP_PORT)
+    tcp_server = TCPServer(storage, HOST, config.SERVER_TCP_PORT)
     tcp_server.start()
 
     client_threads = []   # keep track of threads so they can be joined later
