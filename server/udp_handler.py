@@ -4,7 +4,7 @@ import socket
 import sys
 import threading
 
-from common import config 
+from common import config
 from server import storage_interface
 from server import status_report
 from server.db import SQLiteStorage
@@ -37,7 +37,7 @@ def send_udp(payload: bytes, addr) -> None:
         return
     sock.sendto(payload, addr)   # sendto is safe to call from several threads
     logmod.tx(log, addr, payload)
-# helpers used by the handlers 
+# helpers used by the handlers
 
 
 reliability = ReliabilityEngine(
@@ -73,7 +73,7 @@ def find_user_by_addr(addr):
             return user
     return None
 
-   or   REGISTER-DENIED RQ# Reason
+# Registration can also return REGISTER-DENIED with the request number and reason.
 def handle_register(msg_type, fields, addr):
     rq = get_rq(fields)
     deny = lambda reason: reply("REGISTER-DENIED", rq, addr, reason)
@@ -145,7 +145,7 @@ def handle_subscribe(msg_type, fields, addr):
 
 
 # UNSUBSCRIBE RQ# Location Category
-# The PDF defines no reply messages for UNSUBSCRIBE. 
+# The PDF defines no reply messages for UNSUBSCRIBE.
 def handle_unsubscribe(msg_type, fields, addr):
     rq = get_rq(fields)
     deny = lambda reason: reply("SUBSCRIPTION-DENIED", rq, addr, reason)
@@ -304,7 +304,7 @@ HANDLERS = {
     "DE-REGISTER": handle_deregister,
     "SUBSCRIBE": handle_subscribe,
     "UNSUBSCRIBE": handle_unsubscribe,
-    ## to add: 
+    ## to add:
     "PUBLISH_ALERT": handle_publish_alert,
     "ALERT_ACK": handle_alert_ack,
     "UPDATE_ALERT": handle_update_alert,
@@ -313,7 +313,7 @@ HANDLERS = {
     "ATTACH_REQ": handle_attach_req,
 
     # LIST OF ALL msg_type THAT NEEDS TO BE HANDLED
-    ## "REGISTER", "DE-REGISTER", # 2.1. Registration and De-registration (Communications through UDP):              
+    ## "REGISTER", "DE-REGISTER", # 2.1. Registration and De-registration (Communications through UDP):
     ## "SUBSCRIBE", "UNSUBSCRIBE", # 2.2. Alert Subscription (UDP)
     ## "PUBLISH_ALERT ",  # 2.3. Publishing an Emergency Incident (UDP)
     # "ALERT_ACK" # 2.5. Reliable Delivery of Critical Alerts (UDP)
@@ -325,11 +325,11 @@ HANDLERS = {
     # only to handle the ones server will need to handle from client
 
     # IMPORTANT:
-    # Error reasons: a fixed list of reason strings, so everyone uses identical text 
-    
-    # ERROR_REASONS = (Name_Already_Exists, Invalid_Role, Invalid_Location, 
-    # Invalid_Category, Unauthorized_Role, Unknown_Incident, 
-    # Incident_Closed, Not_Incident_Owner, Not_Registered, 
+    # Error reasons: a fixed list of reason strings, so everyone uses identical text
+
+    # ERROR_REASONS = (Name_Already_Exists, Invalid_Role, Invalid_Location,
+    # Invalid_Category, Unauthorized_Role, Unknown_Incident,
+    # Incident_Closed, Not_Incident_Owner, Not_Registered,
     # Malformed_Message, Publisher_Unavailable)
 
 }
