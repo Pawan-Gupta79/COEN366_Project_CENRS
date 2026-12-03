@@ -5,139 +5,141 @@ import threading
 import time
 import zlib
 
+#Member D
+
 # Make sure imports work when running this script directly
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-if REPO_ROOT not in sys.path:
-    sys.path.insert(0, REPO_ROOT)
+if REPO_ROOT not in sys.path: #check if REPO_ROOT is in sys.path
+    sys.path.insert(0, REPO_ROOT) #insert REPO_ROOT into sys.path
 
-from client.tcp_file_server import TCPFileServer, recv_line
+from client.tcp_file_server import TCPFileServer, recv_line #import TCPFileServer and recv_line
 
-SHARED_DIR = os.path.join(REPO_ROOT, "shared_files")
+SHARED_DIR = os.path.join(REPO_ROOT, "shared_files") #define shared directory
 
 
 def recv_exact(sock, num_bytes):
     data = bytearray()
     while len(data) < num_bytes:
-        chunk = sock.recv(min(4096, num_bytes - len(data)))
-        if not chunk:
+        chunk = sock.recv(min(4096, num_bytes - len(data))) #receive data
+        if not chunk: #check if chunk is empty
             break
-        data.extend(chunk)
-    return bytes(data)
+        data.extend(chunk) #extend data
+    return bytes(data) #return data
 
 
-def download_attachment(host, port, rq_num, subscriber_name, incident_id, file_name):
-    print(f"[{subscriber_name}] Connecting to publisher at {host}:{port}...")
+def download_attachment(host, port, rq_num, subscriber_name, incident_id, file_name): #download attachment
+    print(f"[{subscriber_name}] Connecting to publisher at {host}:{port}...") #print subscriber name and port
     try:
-        sock = socket.create_connection((host, port), timeout=5.0)
+        sock = socket.create_connection((host, port), timeout=5.0) #create connection
     except ConnectionRefusedError:
-        print(f"[{subscriber_name}] FAILED: Could not connect (publisher offline)")
+        print(f"[{subscriber_name}] FAILED: Could not connect (publisher offline)") #print connection refused error
         return
 
     try:
-        req = f"GET_ATTACHMENT {rq_num} {subscriber_name} {incident_id} {file_name}\n"
-        sock.sendall(req.encode("utf-8"))
-        print(f"[{subscriber_name}] Sent: {req.strip()}")
+        req = f"GET_ATTACHMENT {rq_num} {subscriber_name} {incident_id} {file_name}\n" #make request
+        sock.sendall(req.encode("utf-8")) #send request
+        print(f"[{subscriber_name}] Sent: {req.strip()}") #print request
 
-        header = recv_line(sock)
-        print(f"[{subscriber_name}] Received header: {header}")
-        parts = header.split()
+        header = recv_line(sock) #receive header
+        print(f"[{subscriber_name}] Received header: {header}") #print header
+        parts = header.split() #split header
 
-        if parts and parts[0] == "ATTACH_ERROR":
-            print(f"[{subscriber_name}] Server refused download: {parts[4]}")
+        if parts and parts[0] == "ATTACH_ERROR": #check if ATTACH_ERROR is in parts
+            print(f"[{subscriber_name}] Server refused download: {parts[4]}") #print server refused download
             return
 
-        if len(parts) != 6 or parts[0] != "ATTACH_DATA":
-            print(f"[{subscriber_name}] Unexpected response from publisher")
+        if len(parts) != 6 or parts[0] != "ATTACH_DATA": #check if ATTACH_DATA is in parts
+            print(f"[{subscriber_name}] Unexpected response from publisher") #print unexpected response from publisher
             return
 
         _, resp_rq, resp_inc, resp_file, size_str, expected_crc = parts
         file_size = int(size_str)
 
-        data = recv_exact(sock, file_size)
-        if len(data) < file_size:
+        data = recv_exact(sock, file_size) #receive data
+        if len(data) < file_size: #check if data is less than file size
             print(
                 f"[{subscriber_name}] FAILED: Truncated transfer "
                 f"(received {len(data)} of {file_size} bytes)"
             )
             return
 
-        actual_crc = f"{zlib.crc32(data) & 0xFFFFFFFF:08X}"
-        if actual_crc != expected_crc:
+        actual_crc = f"{zlib.crc32(data) & 0xFFFFFFFF:08X}" #calculate CRC32
+        if actual_crc != expected_crc: #check if actual CRC32 matches expected CRC32
             err = f"ATTACH_ERROR {resp_rq} {resp_inc} {resp_file} Checksum_Mismatch\n"
-            sock.sendall(err.encode("utf-8"))
+            sock.sendall(err.encode("utf-8")) #send error
             print(
-                f"[{subscriber_name}] FAILED: Checksum mismatch "
+                f"[{subscriber_name}] FAILED: Checksum mismatch " #print checksum mismatch
                 f"(expected {expected_crc}, got {actual_crc}) -> Sent: {err.strip()}"
             )
             return
 
-        ok = f"ATTACH_OK {resp_rq} {resp_inc} {resp_file}\n"
+        ok = f"ATTACH_OK {resp_rq} {resp_inc} {resp_file}\n" #make ok response
         sock.sendall(ok.encode("utf-8"))
         print(
-            f"[{subscriber_name}] SUCCESS: Downloaded {len(data)} bytes "
+            f"[{subscriber_name}] SUCCESS: Downloaded {len(data)} bytes " #print success
             f"(CRC32={actual_crc}) -> Sent: {ok.strip()}"
         )
     finally:
-        sock.close()
+        sock.close() #close socket
 
 
-def banner(title):
-    print("\n" + "=" * 65)
-    print(title)
-    print("=" * 65)
+def banner(title): #define banner
+    print("\n" + "=" * 65) #print banner
+    print(title) #print title
+    print("=" * 65) #print banner
 
 
-def main():
-    server = TCPFileServer(host="127.0.0.1", port=6100, shared_dir=SHARED_DIR)
-    server.start()
-    server.register_attachment("INC102", "evacuation_map.pdf")
+def main(): #define main
+    server = TCPFileServer(host="127.0.0.1", port=6100, shared_dir=SHARED_DIR) #create server
+    server.start() #start server
+    server.register_attachment("INC102", "evacuation_map.pdf") #register attachment
 
     try:
         # 1. Concurrent downloads
-        banner("DEMO 1: Concurrent Downloads (3 subscribers at the same time)")
+        banner("DEMO 1: Concurrent Downloads (3 subscribers at the same time)") #print banner
         names = ["Alice", "Bob", "Charlie"]
         threads = []
-        for idx, name in enumerate(names, start=1):
+        for idx, name in enumerate(names, start=1): #loop through names
             t = threading.Thread(
-                target=download_attachment,
-                args=("127.0.0.1", server.port, idx, name, "INC102", "evacuation_map.pdf"),
+                target=download_attachment, #set target to download_attachment
+                args=("127.0.0.1", server.port, idx, name, "INC102", "evacuation_map.pdf"), #set arguments
             )
-            threads.append(t)
-            t.start()
-        for t in threads:
+            threads.append(t) #add thread to list
+            t.start() #start thread
+        for t in threads: #loop through threads
             t.join()
         time.sleep(0.15)
 
         # 2. Missing file on disk
-        banner("DEMO 2: Missing File on Publisher")
-        server.register_attachment("INC103", "missing_map.pdf")
-        download_attachment("127.0.0.1", server.port, 10, "Alice", "INC103", "missing_map.pdf")
-        time.sleep(0.15)
+        banner("DEMO 2: Missing File on Publisher") #print banner
+        server.register_attachment("INC103", "missing_map.pdf") #register attachment with missing file on publisher
+        download_attachment("127.0.0.1", server.port, 10, "Alice", "INC103", "missing_map.pdf") #download attachment with missing file on publisher
+        time.sleep(0.15) #wait for 0.15 seconds
 
         # 3. Publisher offline
-        banner("DEMO 3: Publisher Offline")
-        offline_port = server.port
-        server.stop()
-        download_attachment("127.0.0.1", offline_port, 20, "Bob", "INC102", "evacuation_map.pdf")
+        banner("DEMO 3: Publisher Offline") #print banner
+        offline_port = server.port #get port
+        server.stop() #stop server
+        download_attachment("127.0.0.1", offline_port, 20, "Bob", "INC102", "evacuation_map.pdf") #download attachment with publisher offline
 
         # Restart publisher for the remaining failure demos
-        server = TCPFileServer(host="127.0.0.1", port=6100, shared_dir=SHARED_DIR)
-        server.start()
-        server.register_attachment("INC102", "evacuation_map.pdf")
+        server = TCPFileServer(host="127.0.0.1", port=6100, shared_dir=SHARED_DIR) #create server
+        server.start() #start server
+        server.register_attachment("INC102", "evacuation_map.pdf") #register attachment
 
         # 4. Corrupted checksum
-        banner("DEMO 4: Corrupted Checksum")
-        server.corrupt_checksum = True
-        download_attachment("127.0.0.1", server.port, 30, "Alice", "INC102", "evacuation_map.pdf")
-        server.corrupt_checksum = False
-        time.sleep(0.15)
+        banner("DEMO 4: Corrupted Checksum") #print banner
+        server.corrupt_checksum = True #corrupt checksum
+        download_attachment("127.0.0.1", server.port, 30, "Alice", "INC102", "evacuation_map.pdf") #download attachment with corrupted checksum
+        server.corrupt_checksum = False #reset checksum
+        time.sleep(0.15) #wait for 0.15 seconds
 
         # 5. Truncated transfer
-        banner("DEMO 5: Truncated Transfer")
-        server.truncate_transfer = True
-        download_attachment("127.0.0.1", server.port, 40, "Charlie", "INC102", "evacuation_map.pdf")
-        server.truncate_transfer = False
-        time.sleep(0.15)
+        banner("DEMO 5: Truncated Transfer") #print banner
+        server.truncate_transfer = True #truncate transfer
+        download_attachment("127.0.0.1", server.port, 40, "Charlie", "INC102", "evacuation_map.pdf") #download attachment with truncated transfer
+        server.truncate_transfer = False #reset truncate transfer
+        time.sleep(0.15) #wait for 0.15 seconds
 
     finally:
         server.stop()

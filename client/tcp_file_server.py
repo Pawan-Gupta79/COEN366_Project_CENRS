@@ -3,6 +3,7 @@ import socket
 import threading
 import zlib 
 
+#Member D
 CHUNK_SIZE = 4096 #read 4KB buffer at a time
 
 def compute_crc32(file_path): #compute CRC32 for a file, used for error checking
@@ -34,138 +35,137 @@ class TCPFileServer: #TCP File Server
         self.port = port #port
         self.shared_dir = shared_dir #shared directory
         os.makedirs(self.shared_dir, exist_ok=True)
-        self.server_socket = None
-        self.running = False
-        self.accept_thread = None
+        self.server_socket = None #socket for incoming connections
+        self.running = False #server running flag
+        self.accept_thread = None #thread for accepting connections
         self.attachments = {} # maps Incident_ID -> File_Name
-        self.lock = threading.Lock()
-        self.corrupt_checksum = False
-        self.truncate_transfer = False
+        self.lock = threading.Lock() #lock for thread safety
+        self.corrupt_checksum = False #corrupt checksum flag for testing protocol
+        self.truncate_transfer = False #truncate transfer flag for testing protocol
 
-    def register_attachment(self, incident_id, file_name):
-        if not file_name or file_name.upper() == "NONE":
+    def register_attachment(self, incident_id, file_name): #register attachment
+        if not file_name or file_name.upper() == "NONE": #if file name is empty or NONE
             return
-        with self.lock:
-            self.attachments[incident_id] = file_name
+        with self.lock: #lock for thread safety
+            self.attachments[incident_id] = file_name #map incident id to file name
 
-    def remove_attachment(self, incident_id):
-        with self.lock:
-            self.attachments.pop(incident_id, None)
+    def remove_attachment(self, incident_id): #remove attachment
+        with self.lock: #lock for thread safety
+            self.attachments.pop(incident_id, None) #remove attachment
 
-    def start(self):
-        self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server_socket.bind((self.host, self.port))
-        self.port = self.server_socket.getsockname()[1]
-        self.server_socket.listen(10)
-        self.server_socket.settimeout(1.0)
+    def start(self): #start server
+        self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM) #create socket IPv4 and TCP
+        self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1) #set socket options allows server to reuse port
+        self.server_socket.bind((self.host, self.port)) #bind socket to IP and Port
+        self.port = self.server_socket.getsockname()[1] #get port number
+        self.server_socket.listen(10) #listen for connections (at most 10 pending connections)
+        self.server_socket.settimeout(1.0) #set timeout to 1 second
+        self.running = True #set running flag
+        self.accept_thread = threading.Thread(target=self._accept_loop, daemon=True) #create accept thread
+        self.accept_thread.start() #start accept thread
+        print(f"[TCP File Server] Listening on {self.host}:{self.port}") #print listening message
 
-        self.running = True
-        self.accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
-        self.accept_thread.start()
-        print(f"[TCP File Server] Listening on {self.host}:{self.port}")
-
-    def stop(self):
-        self.running = False
-        if self.server_socket:
+    def stop(self): #stop server
+        self.running = False #set running flag to false
+        if self.server_socket: #if server socket exists
             try:
-                self.server_socket.close()
+                self.server_socket.close() #close server socket
             except OSError:
-                pass
-        if self.accept_thread and self.accept_thread.is_alive():
-            self.accept_thread.join(timeout=2.0)
+                pass #ignore if socket is already closed
+        if self.accept_thread and self.accept_thread.is_alive(): #if accept thread exists
+            self.accept_thread.join(timeout=2.0) #wait for accept thread to finish
         print("[TCP File Server] Stopped")
 
-    def _accept_loop(self):
-        while self.running:
+    def _accept_loop(self): #accept loop
+        while self.running: #while server is running
             try:
-                conn, addr = self.server_socket.accept()
+                conn, addr = self.server_socket.accept() #accept connection
             except socket.timeout:
                 continue
             except OSError:
                 break
 
             # spawn one thread per subscriber download
-            t = threading.Thread(target=self._handle_client, args=(conn, addr), daemon=True)
-            t.start()
+            t = threading.Thread(target=self._handle_client, args=(conn, addr), daemon=True) #spawn a new thread for each client
+            t.start() #start the thread
 
-    def _send_error(self, conn, rq_num, incident_id, file_name, reason):
-        msg = f"ATTACH_ERROR {rq_num} {incident_id} {file_name} {reason}\n"
-        conn.sendall(msg.encode("utf-8"))
-        print(f"[TCP File Server] Sent: {msg.strip()}")
+    def _send_error(self, conn, rq_num, incident_id, file_name, reason): #send error message to client
+        msg = f"ATTACH_ERROR {rq_num} {incident_id} {file_name} {reason}\n" #format error message
+        conn.sendall(msg.encode("utf-8")) #encode and send error message
+        print(f"[TCP File Server] Sent: {msg.strip()}") #print error message
 
-    def _handle_client(self, conn, addr):
-        conn.settimeout(15.0)
+    def _handle_client(self, conn, addr): #handle client connection
+        conn.settimeout(15.0) #set timeout to 15 seconds
         try:
-            request = recv_line(conn)
-            if not request:
+            request = recv_line(conn) #receive request from client
+            if not request: #if no request
                 return
-            print(f"[TCP File Server] Received from {addr}: {request}")
+            print(f"[TCP File Server] Received from {addr}: {request}") #print request
 
-            parts = request.split()
-            if len(parts) != 5 or parts[0] != "GET_ATTACHMENT":
-                rq = parts[1] if len(parts) > 1 else "0"
-                self._send_error(conn, rq, "NONE", "NONE", "Malformed_Request")
+            parts = request.split() #split request into parts
+            if len(parts) != 5 or parts[0] != "GET_ATTACHMENT": #if request is not valid
+                rq = parts[1] if len(parts) > 1 else "0" #get request number
+                self._send_error(conn, rq, "NONE", "NONE", "Malformed_Request") #send error message
                 return
 
-            _, rq_num, subscriber_name, incident_id, file_name = parts
+            _, rq_num, subscriber_name, incident_id, file_name = parts #split request into parts
 
             # reject path traversal attempts like ../secret.txt
-            safe_name = os.path.basename(file_name)
-            if safe_name != file_name or ".." in file_name:
-                self._send_error(conn, rq_num, incident_id, file_name, "Invalid_File_Name")
+            safe_name = os.path.basename(file_name) #get file name
+            if safe_name != file_name or ".." in file_name: #if file name is not safe
+                self._send_error(conn, rq_num, incident_id, file_name, "Invalid_File_Name") #send error message
                 return
 
-            with self.lock:
-                expected_file = self.attachments.get(incident_id)
+            with self.lock: #lock for thread safety
+                expected_file = self.attachments.get(incident_id) #get expected file name
 
-            if expected_file is None:
-                self._send_error(conn, rq_num, incident_id, file_name, "Unknown_Incident")
+            if expected_file is None: #if expected file is None
+                self._send_error(conn, rq_num, incident_id, file_name, "Unknown_Incident") #send error message
                 return
 
-            if expected_file != file_name:
-                self._send_error(conn, rq_num, incident_id, file_name, "File_Mismatch")
+            if expected_file != file_name: #if expected file does not match file name
+                self._send_error(conn, rq_num, incident_id, file_name, "File_Mismatch") #send error message
                 return
 
             # make sure file exists inside shared_dir
-            file_path = os.path.join(self.shared_dir, safe_name)
-            if not os.path.isfile(file_path):
-                self._send_error(conn, rq_num, incident_id, file_name, "File_Not_Found")
+            file_path = os.path.join(self.shared_dir, safe_name) #get file path
+            if not os.path.isfile(file_path): #if file does not exist
+                self._send_error(conn, rq_num, incident_id, file_name, "File_Not_Found") #send error message
                 return
 
-            file_size = os.path.getsize(file_path)
-            checksum = compute_crc32(file_path)
-            if self.corrupt_checksum:
-                checksum = "00000000" if checksum != "00000000" else "FFFFFFFF"
+            file_size = os.path.getsize(file_path) #get file size
+            checksum = compute_crc32(file_path) #compute CRC32
+            if self.corrupt_checksum: #if corrupt checksum flag is set
+                checksum = "00000000" if checksum != "00000000" else "FFFFFFFF" #corrupt checksum
 
             # send header then raw file bytes
-            header = f"ATTACH_DATA {rq_num} {incident_id} {file_name} {file_size} {checksum}\n"
-            conn.sendall(header.encode("utf-8"))
-            print(f"[TCP File Server] Sending {file_name} ({file_size} bytes, CRC32={checksum}) to {subscriber_name}")
+            header = f"ATTACH_DATA {rq_num} {incident_id} {file_name} {file_size} {checksum}\n" #format header
+            conn.sendall(header.encode("utf-8")) #encode and send header
+            print(f"[TCP File Server] Sending {file_name} ({file_size} bytes, CRC32={checksum}) to {subscriber_name}") #print header
 
-            bytes_left = file_size // 2 if self.truncate_transfer else file_size
-            with open(file_path, "rb") as f:
-                while bytes_left > 0:
-                    chunk = f.read(min(CHUNK_SIZE, bytes_left))
-                    if not chunk:
+            bytes_left = file_size // 2 if self.truncate_transfer else file_size #set bytes left to file size or half file size
+            with open(file_path, "rb") as f: #open file in binary read mode
+                while bytes_left > 0: #while bytes left is greater than 0
+                    chunk = f.read(min(CHUNK_SIZE, bytes_left)) #read chunk of file
+                    if not chunk: #if chunk is empty
                         break
-                    conn.sendall(chunk)
-                    bytes_left -= len(chunk)
+                    conn.sendall(chunk) #send chunk to client
+                    bytes_left -= len(chunk) #decrement bytes left
 
-            if self.truncate_transfer:
-                print(f"[TCP File Server] Simulating truncated transfer for {subscriber_name}")
+            if self.truncate_transfer: #if truncate transfer flag is set
+                print(f"[TCP File Server] Simulating truncated transfer for {subscriber_name}") #print truncated transfer message
                 return
 
             # wait for ATTACH_OK or ATTACH_ERROR from subscriber
-            reply = recv_line(conn)
-            if reply:
-                print(f"[TCP File Server] Reply from {subscriber_name}: {reply}")
-            else:
-                print(f"[TCP File Server] {subscriber_name} disconnected before confirmation")
+            reply = recv_line(conn) #receive reply from client
+            if reply: #if reply is not empty
+                print(f"[TCP File Server] Reply from {subscriber_name}: {reply}") #print reply
+            else: #if reply is empty
+                print(f"[TCP File Server] {subscriber_name} disconnected before confirmation") #print disconnected message
 
         except socket.timeout:
-            print(f"[TCP File Server] Connection timed out with {addr}")
+            print(f"[TCP File Server] Connection timed out with {addr}") #print timeout message
         except OSError as e:
-            print(f"[TCP File Server] Transfer error with {addr}: {e}")
+            print(f"[TCP File Server] Transfer error with {addr}: {e}") #print error message
         finally:
-            conn.close()
+            conn.close() #close connection
