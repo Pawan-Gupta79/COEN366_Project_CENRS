@@ -1,6 +1,3 @@
-"""CENRS Emergency Server - UDP receive loop, thread per datagram (Lab 3 method)."""
-# IMPORTANT - search for this to know future changes, integrations, de-integrations, 
-# work for other teammates, stuff the team should know etc.
 import random
 import socket
 import sys
@@ -8,19 +5,21 @@ import threading
 
 from common import config 
 from server import storage_interface
-from server import memory_storage
+from server import status_report
+from server.db import SQLiteStorage
 from common import logger as logmod
 from common.protocol import build, parse, encode_list
-from server.memory_storage import MemoryStorage  # swap for Person B's SQLite class later
+from server.tcp_handler import TCPServer #to receive same storage object as UDP
 
 HOST = "0.0.0.0"          # all available interfaces
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 9999 # IMPORTANT  Configured as per Pawan's Mac, change if needed
-# PORT = config.SERVER_UDP_PORT
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else config.SERVER_UDP_PORT   # 9000 default
 BUFSIZE = 4096            # max bytes read per datagram
 LOSS_RATE = 0.0           # 0.0-1.0, simulated outgoing packet loss (demo flag)
 
 log = logmod.setup("server", "server.log")
-storage = MemoryStorage() # IMPORTANT - will later be replaced with a SQLite-based storage class.
+storage = SQLiteStorage()  #replaced MemoryStorage()
+log.info(storage.recovery_summary())
+log.info(f"marked {storage.recover_stale_deliveries()} stale PENDING deliveries UNCONFIRMED")
 sock = None               # created in main(); shared by all handler threads
 
 
@@ -34,7 +33,7 @@ def send_udp(payload: bytes, addr) -> None:
         return
     sock.sendto(payload, addr)   # sendto is safe to call from several threads
     logmod.tx(log, addr, payload)
-# ---------------- helpers used by the handlers ----------------
+# helpers used by the handlers 
 def get_rq(fields):
     """RQ# is always the first field; fall back to "0" if the message is empty."""
     return fields[0] if fields else "0"
@@ -71,7 +70,7 @@ def find_user_by_addr(addr):
     return None
 
 
-# ---------------- message handlers: one function per message type ----------------
+#  message handlers: one function per message type 
 # Each handler receives (msg_type, fields, addr); fields[0] is always the RQ#.
 
 # REGISTER RQ# Name Role IP_Address UDP_Port# TCP_Port#
@@ -93,7 +92,10 @@ def handle_register(msg_type, fields, addr):
         return deny(config.Malformed_Message)
     # add_user returns False if the name exists. Use that return value instead of
     # calling get_user() first: two threads could both pass a get_user() check.
-    if not storage.add_user(name, role, ip, int(udp_port), int(tcp_port)):
+    existing = storage.get_user(name)
+    same = existing is not None and (existing["role"], existing["ip"], existing["udp_port"],
+                                 existing["tcp_port"]) == (role, ip, int(udp_port), int(tcp_port))
+    if not same and not storage.add_user(name, role, ip, int(udp_port), int(tcp_port)):
         return deny(config.Name_Already_Exists)
 
     log.info(f"Registered {name} ({role}) udp={udp_port} tcp={tcp_port}")
@@ -181,14 +183,14 @@ def handle_update_alert(msg_type, update_alerte_fields, addr):
 def handle_close_alert(msg_type, close_alert_fields, addr):
     return
 
-def handle_status_report(msg_type, status_report_fields, addr):
-    return
+def handle_status_report(msg_type, fields, addr):
+    send_udp(status_report.process(storage, fields), addr)
 
 def handle_attach_req(msg_type, attach_req_fields, addr):
     return
 
 
-# ---------------- message handlers: one function per message type ----------------
+# message handlers: one function per message type
 # Each handler receives (msg_type, fields, addr). Person A (Pawan) fills these.
 HANDLERS = {
 
@@ -268,6 +270,9 @@ def main():
         print("Bind failed. Error:", e)
         sys.exit(1)
     log.info(f"Socket bind complete, waiting for messages on port {PORT}")
+    
+    tcp_server = TCPServer(storage, HOST, config.SERVER_TCP_PORT)
+    tcp_server.start()
 
     client_threads = []   # keep track of threads so they can be joined later
     try:
