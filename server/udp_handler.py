@@ -1,3 +1,4 @@
+import os
 import random
 import socket
 import sys
@@ -8,7 +9,9 @@ from server import storage_interface
 from server import status_report
 from server.db import SQLiteStorage
 from common import logger as logmod
-from common.protocol import build, parse, encode_list
+from common.protocol import build, parse, encode_list, dec, enc
+from server.reliability import ReliabilityEngine
+from server.alert_manager import AlertManager
 from server.tcp_handler import TCPServer #to receive same storage object as UDP
 
 HOST = "0.0.0.0"          # all available interfaces
@@ -23,6 +26,7 @@ log.info(f"marked {storage.recover_stale_deliveries()} stale PENDING deliveries 
 sock = None               # created in main(); shared by all handler threads
 
 
+
 def send_udp(payload: bytes, addr) -> None:
     """Every outgoing UDP message goes through here (logging + loss simulation).
     logs outgoing messages.
@@ -34,6 +38,14 @@ def send_udp(payload: bytes, addr) -> None:
     sock.sendto(payload, addr)   # sendto is safe to call from several threads
     logmod.tx(log, addr, payload)
 # helpers used by the handlers 
+
+
+reliability = ReliabilityEngine(
+    storage, send_udp, log,
+    timeout=float(os.environ.get("CENRS_ACK_TIMEOUT", config.ACK_TIMEOUT)),
+    max_attempts=config.MAX_ATTEMPTS)
+alerts = AlertManager(storage, reliability, send_udp, log)
+
 def get_rq(fields):
     """RQ# is always the first field; fall back to "0" if the message is empty."""
     return fields[0] if fields else "0"
@@ -45,14 +57,6 @@ def reply(msg_type, rq, addr, *rest):
 
 def is_valid_port(text):
     return text.isdigit() and 1 <= int(text) <= 65535
-
-# Coomented out for now. cannot decide logic on how ot validate ip address
-# def is_valid_ip(text):
-#     try:
-#         ipaddress.ip_address(text)
-#         return True
-#     except ValueError:
-#         return False
 
 
 def find_user_by_addr(addr):
@@ -69,12 +73,7 @@ def find_user_by_addr(addr):
             return user
     return None
 
-
-#  message handlers: one function per message type 
-# Each handler receives (msg_type, fields, addr); fields[0] is always the RQ#.
-
-# REGISTER RQ# Name Role IP_Address UDP_Port# TCP_Port#
-# -> REGISTERED RQ# [Location_List] [Category_List]   or   REGISTER-DENIED RQ# Reason
+   or   REGISTER-DENIED RQ# Reason
 def handle_register(msg_type, fields, addr):
     rq = get_rq(fields)
     deny = lambda reason: reply("REGISTER-DENIED", rq, addr, reason)
@@ -105,7 +104,6 @@ def handle_register(msg_type, fields, addr):
 
 # DE-REGISTER RQ# Name
 # The PDF says: remove the record if found, otherwise ignore (no reply).
-# Team addition: on success we send  UNREGISTERED RQ#  (mention in the report).
 def handle_deregister(msg_type, fields, addr):
     if len(fields) != 2:
         log.info(f"DE-REGISTER malformed from {addr}, ignored")
@@ -147,8 +145,7 @@ def handle_subscribe(msg_type, fields, addr):
 
 
 # UNSUBSCRIBE RQ# Location Category
-# The PDF defines no reply messages for UNSUBSCRIBE. Team design (document it):
-# success -> UNSUBSCRIBED RQ#,  failure -> SUBSCRIPTION-DENIED RQ# Reason
+# The PDF defines no reply messages for UNSUBSCRIBE. 
 def handle_unsubscribe(msg_type, fields, addr):
     rq = get_rq(fields)
     deny = lambda reason: reply("SUBSCRIPTION-DENIED", rq, addr, reason)
@@ -170,24 +167,133 @@ def handle_unsubscribe(msg_type, fields, addr):
     log.info(f"Unsubscribed {user['name']} from {location}/{category}")
     reply("UNSUBSCRIBED", rq, addr)
 
+def handle_publish_alert(msg_type, fields, addr):
+    rq = get_rq(fields)
+    deny = lambda reason: reply("ALERT_DENIED", rq, addr, reason)
 
-def handle_publish_alert(msg_type, publish_alert_fields, addr):
-    return
+    if len(fields) != 7:
+        return deny(config.Malformed_Message)
+    _, category, location, severity, title, description, attachment = fields
 
-def handle_alert_ack(msg_type, alert_ack_fields, addr):
-    return
+    user = find_user_by_addr(addr)
+    if user is None:
+        return deny(config.Not_Registered)
+    if user["role"] not in ("PUBLISHER", "BOTH"):
+        return deny(config.Unauthorized_Role)
+    if location not in config.LOCATION or location == "ALL":
+        return deny(config.Invalid_Location)
+    if category not in config.CATEGORY or category == "ALL":
+        return deny(config.Invalid_Category)
+    if severity not in config.ALERT_SEVERITY:
+        return deny(config.Invalid_Severity)
 
-def handle_update_alert(msg_type, update_alerte_fields, addr):
-    return
+    incident_id = storage.create_incident(
+        user["name"], category, location, severity,
+        dec(title), dec(description), dec(attachment) or "NONE")
+    incident = storage.get_incident(incident_id)
 
-def handle_close_alert(msg_type, close_alert_fields, addr):
-    return
+    log.info(f"Incident {incident_id} created by {user['name']}: "
+             f"{category}/{location}/{severity}")
+    reply("ALERT_ACCEPTED", rq, addr, incident_id)
+    alerts.distribute("ALERT", incident)
+
+
+def handle_update_alert(msg_type, fields, addr):
+    rq = get_rq(fields)
+    deny = lambda reason: reply("ALERT_DENIED", rq, addr, reason)
+
+    if len(fields) != 5:
+        return deny(config.Malformed_Message)
+    _, incident_id, severity, title, description = fields
+
+    user = find_user_by_addr(addr)
+    if user is None:
+        return deny(config.Not_Registered)
+    incident = storage.get_incident(incident_id)
+    if incident is None:
+        return deny(config.Unknown_Incident)
+    if incident["status"] == config.INCIDENT_CLOSED:
+        return deny(config.Incident_Closed)
+    if incident["publisher"] != user["name"]:
+        return deny(config.Not_Incident_Owner)
+    if severity not in config.ALERT_SEVERITY:
+        return deny(config.Invalid_Severity)
+
+    new_version = storage.update_incident(
+        incident_id, severity, dec(title), dec(description))
+    updated = storage.get_incident(incident_id)
+
+    log.info(f"Incident {incident_id} updated by {user['name']} "
+             f"to v{new_version} ({severity})")
+    reply("ALERT_UPDATED", rq, addr, incident_id, new_version)
+    alerts.distribute("ALERT_UPDATE", updated)
+
+
+
+def handle_close_alert(msg_type, fields, addr):
+    rq = get_rq(fields)
+    deny = lambda reason: reply("ALERT_DENIED", rq, addr, reason)
+
+    if len(fields) != 3:
+        return deny(config.Malformed_Message)
+    _, incident_id, reason = fields
+
+    user = find_user_by_addr(addr)
+    if user is None:
+        return deny(config.Not_Registered)
+    incident = storage.get_incident(incident_id)
+    if incident is None:
+        return deny(config.Unknown_Incident)
+    if incident["status"] == config.INCIDENT_CLOSED:
+        return deny(config.Incident_Closed)
+    if incident["publisher"] != user["name"]:
+        return deny(config.Not_Incident_Owner)
+
+    new_version = storage.close_incident(incident_id, dec(reason))
+    closed = storage.get_incident(incident_id)
+
+    log.info(f"Incident {incident_id} closed by {user['name']} "
+             f"at v{new_version}: {dec(reason)}")
+    reply("ALERT_CLOSED", rq, addr, incident_id)
+    alerts.distribute("ALL_CLEAR", closed)
+
+
+def handle_alert_ack(msg_type, fields, addr):
+    if len(fields) != 4:
+        log.info(f"ALERT_ACK malformed from {addr}, ignored")
+        return
+    rq, incident_id, version, name = fields
+    reliability.handle_ack(rq, incident_id, version, name)
 
 def handle_status_report(msg_type, fields, addr):
     send_udp(status_report.process(storage, fields), addr)
 
-def handle_attach_req(msg_type, attach_req_fields, addr):
-    return
+
+def handle_attach_req(msg_type, fields, addr):
+    rq = get_rq(fields)
+    incident_id = fields[1] if len(fields) > 1 else ""
+    deny = lambda reason: reply("ATTACH_DENIED", rq, addr, incident_id, reason)
+
+    if len(fields) != 3:
+        return deny(config.Malformed_Message)
+    _, incident_id, file_name = fields
+
+    incident = storage.get_incident(incident_id)
+    if incident is None:
+        return deny(config.Unknown_Incident)
+    if incident["status"] == config.INCIDENT_CLOSED:
+        return deny(config.Incident_Closed)
+    if dec(file_name) != incident["attachment"] or incident["attachment"] == "NONE":
+        return deny("Attachment_Mismatch")
+    publisher = storage.get_user(incident["publisher"])
+    if publisher is None:
+        return deny(config.Publisher_Unavailable)
+
+    log.info(f"ATTACH_INFO {incident_id}: {publisher['name']} at "
+             f"{publisher['ip']}:{publisher['tcp_port']}")
+    reply("ATTACH_INFO", rq, addr, incident_id, publisher["name"],
+          publisher["ip"], publisher["tcp_port"], enc(incident["attachment"]))
+
 
 
 # message handlers: one function per message type
@@ -254,7 +360,17 @@ class ClientHandler(threading.Thread):
 
 
 def main():
-    global sock
+    global sock, LOSS_RATE
+    if "--loss" in sys.argv:
+        i = sys.argv.index("--loss")
+        try:
+            LOSS_RATE = float(sys.argv[i + 1])
+            if not 0.0 <= LOSS_RATE <= 1.0:
+                raise ValueError
+        except (IndexError, ValueError):
+            print("--loss needs a value between 0.0 and 1.0")
+            sys.exit(1)
+        log.info(f"Packet-loss simulation ON: LOSS_RATE={LOSS_RATE}")
     # 1) Create a UDP (datagram) socket
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -270,7 +386,8 @@ def main():
         print("Bind failed. Error:", e)
         sys.exit(1)
     log.info(f"Socket bind complete, waiting for messages on port {PORT}")
-    
+    reliability.start()   # Step 5: one scheduler thread for ALL ACK timers
+
     tcp_server = TCPServer(storage, HOST, config.SERVER_TCP_PORT)
     tcp_server.start()
 
@@ -289,6 +406,7 @@ def main():
         log.info("Server stopped by user")
     finally:
         # 5) Join the threads still running, then close the socket
+        reliability.stop()
         for t in client_threads:
             t.join(timeout=2)
         sock.close()
