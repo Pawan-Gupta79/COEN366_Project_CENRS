@@ -132,7 +132,7 @@ class SQLiteStorage(Storage):
         return (f"recovered {users} users, {active} active incidents, "
                 f"last Incident number {last}, {pending} pending deliveries")
                 
-        def recover_stale_deliveries(self):
+    def recover_stale_deliveries(self):
         """Call ONCE at server startup (not from __init__, so tests can reopen the
         file without changing data). 
         Clients resume by re-registering (same details -> accepted again) and calling
