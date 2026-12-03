@@ -1,14 +1,21 @@
 import os
 import socket
+import sys
 import threading
 import unittest
 import zlib
 
+# Ensure repo root is on sys.path when running tests/test_p2p.py directly
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
 #Member D
 
 from client.tcp_file_server import TCPFileServer, compute_crc32, recv_line
+from common.protocol import build, dec, enc, parse #match protocol framing in tcp_downloader.py
 
-SHARED_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "shared_files")) #path to shared files
+SHARED_DIR = os.path.join(REPO_ROOT, "shared_files") #path to shared files
 
 
 def recv_exact(sock, num_bytes): #receive exact number of bytes
@@ -26,19 +33,19 @@ def mock_download(host, port, rq_num, subscriber_name, incident_id, file_name): 
     # Simulates a subscriber downloading one attachment over TCP
     sock = socket.create_connection((host, port), timeout=5.0) #create connection to server
     try:
-        req = f"GET_ATTACHMENT {rq_num} {subscriber_name} {incident_id} {file_name}\n"
-        sock.sendall(req.encode("utf-8"))
+        req = build("GET_ATTACHMENT", rq_num, subscriber_name, incident_id, enc(file_name)) + b"\n" #build protocol request
+        sock.sendall(req)
 
         header = recv_line(sock) #receive header from server
-        parts = header.split() #split header into parts
+        msg_type, parts = parse(header.encode("utf-8")) #parse protocol header
 
-        if parts and parts[0] == "ATTACH_ERROR": #if error message
-            return {"status": "server_error", "header": header, "reason": parts[4]} #return error message
+        if msg_type == "ATTACH_ERROR" and len(parts) == 4: #if error message
+            return {"status": "server_error", "header": header, "reason": dec(parts[3])} #return error message
 
-        if len(parts) != 6 or parts[0] != "ATTACH_DATA": #if request is not valid
+        if msg_type != "ATTACH_DATA" or len(parts) != 5: #if request is not valid
             return {"status": "bad_header", "header": header} #return bad header
 
-        _, resp_rq, resp_inc, resp_file, size_str, expected_crc = parts #split request into parts
+        resp_rq, resp_inc, resp_file_enc, size_str, expected_crc = parts #unpack parsed header fields
         file_size = int(size_str) #convert file size to integer
 
         data = recv_exact(sock, file_size) #receive exact number of bytes
@@ -51,16 +58,16 @@ def mock_download(host, port, rq_num, subscriber_name, incident_id, file_name): 
 
         actual_crc = f"{zlib.crc32(data) & 0xFFFFFFFF:08X}" #compute CRC32
         if actual_crc != expected_crc: #if CRC32 does not match
-            err = f"ATTACH_ERROR {resp_rq} {resp_inc} {resp_file} Checksum_Mismatch\n" #error message
-            sock.sendall(err.encode("utf-8")) #encode and send error message
+            err = build("ATTACH_ERROR", resp_rq, resp_inc, resp_file_enc, "Checksum_Mismatch") + b"\n" #build protocol error
+            sock.sendall(err) #send error message
             return {
                 "status": "checksum_mismatch", #checksum mismatch
                 "expected_crc": expected_crc, #expected CRC32
                 "actual_crc": actual_crc, #actual CRC32
             }
 
-        ok = f"ATTACH_OK {resp_rq} {resp_inc} {resp_file}\n" #ok message
-        sock.sendall(ok.encode("utf-8")) #encode and send ok message
+        ok = build("ATTACH_OK", resp_rq, resp_inc, resp_file_enc) + b"\n" #build protocol ok message
+        sock.sendall(ok) #send ok message
         return {
             "status": "ok", #ok
             "data": data, #data
@@ -166,12 +173,14 @@ class TestTCPFileServer(unittest.TestCase): #test TCP file server
     def test_malformed_request(self): #test malformed request
         sock = socket.create_connection(("127.0.0.1", self.server.port), timeout=5.0) #create connection
         try: #try
-            sock.sendall(b"BAD_COMMAND 25\n") #send malformed request
+            sock.sendall(build("BAD_COMMAND", 25) + b"\n") #send malformed protocol command
             reply = recv_line(sock) #receive reply
         finally: #finally
             sock.close() #close socket
 
-        self.assertEqual(reply, "ATTACH_ERROR 25 NONE NONE Malformed_Request") #check reply
+        msg_type, fields = parse(reply.encode("utf-8")) #parse protocol error reply
+        self.assertEqual(msg_type, "ATTACH_ERROR") #check message type
+        self.assertEqual(fields, ["25", "NONE", "NONE", "Malformed_Request"]) #check error fields
 
     def test_register_ignores_none_and_empty(self): #test register ignores none and empty
         self.server.register_attachment("INC200", None) #register attachment with none

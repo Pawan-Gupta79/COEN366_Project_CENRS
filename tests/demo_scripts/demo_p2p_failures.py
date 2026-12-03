@@ -13,6 +13,7 @@ if REPO_ROOT not in sys.path: #check if REPO_ROOT is in sys.path
     sys.path.insert(0, REPO_ROOT) #insert REPO_ROOT into sys.path
 
 from client.tcp_file_server import TCPFileServer, recv_line #import TCPFileServer and recv_line
+from common.protocol import build, dec, enc, parse #match protocol framing in tcp_downloader.py
 
 SHARED_DIR = os.path.join(REPO_ROOT, "shared_files") #define shared directory
 
@@ -36,23 +37,23 @@ def download_attachment(host, port, rq_num, subscriber_name, incident_id, file_n
         return
 
     try:
-        req = f"GET_ATTACHMENT {rq_num} {subscriber_name} {incident_id} {file_name}\n" #make request
-        sock.sendall(req.encode("utf-8")) #send request
-        print(f"[{subscriber_name}] Sent: {req.strip()}") #print request
+        req = build("GET_ATTACHMENT", rq_num, subscriber_name, incident_id, enc(file_name)) + b"\n" #build protocol request
+        sock.sendall(req) #send request
+        print(f"[{subscriber_name}] Sent: {req.decode('utf-8').strip()}") #print request
 
         header = recv_line(sock) #receive header
         print(f"[{subscriber_name}] Received header: {header}") #print header
-        parts = header.split() #split header
+        msg_type, parts = parse(header.encode("utf-8")) #parse protocol header
 
-        if parts and parts[0] == "ATTACH_ERROR": #check if ATTACH_ERROR is in parts
-            print(f"[{subscriber_name}] Server refused download: {parts[4]}") #print server refused download
+        if msg_type == "ATTACH_ERROR" and len(parts) == 4: #check if ATTACH_ERROR
+            print(f"[{subscriber_name}] Server refused download: {dec(parts[3])}") #print server refused download
             return
 
-        if len(parts) != 6 or parts[0] != "ATTACH_DATA": #check if ATTACH_DATA is in parts
+        if msg_type != "ATTACH_DATA" or len(parts) != 5: #check if ATTACH_DATA
             print(f"[{subscriber_name}] Unexpected response from publisher") #print unexpected response from publisher
             return
 
-        _, resp_rq, resp_inc, resp_file, size_str, expected_crc = parts
+        resp_rq, resp_inc, resp_file_enc, size_str, expected_crc = parts #unpack parsed header fields
         file_size = int(size_str)
 
         data = recv_exact(sock, file_size) #receive data
@@ -65,19 +66,19 @@ def download_attachment(host, port, rq_num, subscriber_name, incident_id, file_n
 
         actual_crc = f"{zlib.crc32(data) & 0xFFFFFFFF:08X}" #calculate CRC32
         if actual_crc != expected_crc: #check if actual CRC32 matches expected CRC32
-            err = f"ATTACH_ERROR {resp_rq} {resp_inc} {resp_file} Checksum_Mismatch\n"
-            sock.sendall(err.encode("utf-8")) #send error
+            err = build("ATTACH_ERROR", resp_rq, resp_inc, resp_file_enc, "Checksum_Mismatch") + b"\n" #build protocol error
+            sock.sendall(err) #send error
             print(
                 f"[{subscriber_name}] FAILED: Checksum mismatch " #print checksum mismatch
-                f"(expected {expected_crc}, got {actual_crc}) -> Sent: {err.strip()}"
+                f"(expected {expected_crc}, got {actual_crc}) -> Sent: {err.decode('utf-8').strip()}"
             )
             return
 
-        ok = f"ATTACH_OK {resp_rq} {resp_inc} {resp_file}\n" #make ok response
-        sock.sendall(ok.encode("utf-8"))
+        ok = build("ATTACH_OK", resp_rq, resp_inc, resp_file_enc) + b"\n" #build protocol ok response
+        sock.sendall(ok)
         print(
             f"[{subscriber_name}] SUCCESS: Downloaded {len(data)} bytes " #print success
-            f"(CRC32={actual_crc}) -> Sent: {ok.strip()}"
+            f"(CRC32={actual_crc}) -> Sent: {ok.decode('utf-8').strip()}"
         )
     finally:
         sock.close() #close socket

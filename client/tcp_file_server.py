@@ -3,6 +3,8 @@ import socket
 import threading
 import zlib 
 
+from common.protocol import build, dec, enc, parse #use shared protocol framing and filename encoding
+
 #Member D
 CHUNK_SIZE = 4096 #read 4KB buffer at a time
 
@@ -90,9 +92,10 @@ class TCPFileServer: #TCP File Server
             t.start() #start the thread
 
     def _send_error(self, conn, rq_num, incident_id, file_name, reason): #send error message to client
-        msg = f"ATTACH_ERROR {rq_num} {incident_id} {file_name} {reason}\n" #format error message
-        conn.sendall(msg.encode("utf-8")) #encode and send error message
-        print(f"[TCP File Server] Sent: {msg.strip()}") #print error message
+        encoded_name = "NONE" if file_name == "NONE" else enc(file_name) #encode file name to match tcp_downloader identity
+        msg = build("ATTACH_ERROR", rq_num, incident_id, encoded_name, reason) + b"\n" #build protocol error message
+        conn.sendall(msg) #send error message
+        print(f"[TCP File Server] Sent: {msg.decode('utf-8').strip()}") #print error message
 
     def _handle_client(self, conn, addr): #handle client connection
         conn.settimeout(15.0) #set timeout to 15 seconds
@@ -102,13 +105,19 @@ class TCPFileServer: #TCP File Server
                 return
             print(f"[TCP File Server] Received from {addr}: {request}") #print request
 
-            parts = request.split() #split request into parts
-            if len(parts) != 5 or parts[0] != "GET_ATTACHMENT": #if request is not valid
-                rq = parts[1] if len(parts) > 1 else "0" #get request number
+            try:
+                msg_type, parts = parse(request.encode("utf-8")) #parse delimited protocol line
+            except ValueError:
+                self._send_error(conn, "0", "NONE", "NONE", "Malformed_Request") #send error on invalid framing
+                return
+
+            if msg_type != "GET_ATTACHMENT" or len(parts) != 4: #validate command and 4 payload fields
+                rq = parts[0] if parts else "0" #get request number
                 self._send_error(conn, rq, "NONE", "NONE", "Malformed_Request") #send error message
                 return
 
-            _, rq_num, subscriber_name, incident_id, file_name = parts #split request into parts
+            rq_num, subscriber_name, incident_id, encoded_file = parts #unpack parsed request fields
+            file_name = dec(encoded_file) #decode encoded file name from subscriber
 
             # reject path traversal attempts like ../secret.txt
             safe_name = os.path.basename(file_name) #get file name
@@ -138,9 +147,9 @@ class TCPFileServer: #TCP File Server
             if self.corrupt_checksum: #if corrupt checksum flag is set
                 checksum = "00000000" if checksum != "00000000" else "FFFFFFFF" #corrupt checksum
 
-            # send header then raw file bytes
-            header = f"ATTACH_DATA {rq_num} {incident_id} {file_name} {file_size} {checksum}\n" #format header
-            conn.sendall(header.encode("utf-8")) #encode and send header
+            # send protocol header then raw file bytes
+            header = build("ATTACH_DATA", rq_num, incident_id, enc(file_name), file_size, checksum) + b"\n" #build protocol header
+            conn.sendall(header) #send header bytes
             print(f"[TCP File Server] Sending {file_name} ({file_size} bytes, CRC32={checksum}) to {subscriber_name}") #print header
 
             bytes_left = file_size // 2 if self.truncate_transfer else file_size #set bytes left to file size or half file size
@@ -159,7 +168,11 @@ class TCPFileServer: #TCP File Server
             # wait for ATTACH_OK or ATTACH_ERROR from subscriber
             reply = recv_line(conn) #receive reply from client
             if reply: #if reply is not empty
-                print(f"[TCP File Server] Reply from {subscriber_name}: {reply}") #print reply
+                try:
+                    ack_type, ack_fields = parse(reply.encode("utf-8")) #parse protocol confirmation
+                    print(f"[TCP File Server] Reply from {subscriber_name}: {ack_type} {' '.join(ack_fields)}") #print parsed reply
+                except ValueError:
+                    print(f"[TCP File Server] Reply from {subscriber_name}: {reply}") #print raw reply
             else: #if reply is empty
                 print(f"[TCP File Server] {subscriber_name} disconnected before confirmation") #print disconnected message
 

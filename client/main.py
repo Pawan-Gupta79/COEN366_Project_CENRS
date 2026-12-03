@@ -289,7 +289,7 @@ class Publisher:
         else:
             filename = "NONE"
 
-        # No self.args.name — server identifies sender via find_user_by_addr(addr)
+        
         values = self.client.request(
             "PUBLISH_ALERT", "ALERT_ACCEPTED",
             category.upper(),
